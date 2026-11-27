@@ -1,0 +1,58 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
+const root=fileURLToPath(new URL('.',import.meta.url));
+const script=fs.readFileSync(root+'app.js','utf8');
+const context=vm.createContext({CONTENT:{pt:[{slug:'introduction'}]},document:{},TextEncoder});
+vm.runInContext(script.slice(0,script.indexOf('const labBuilders=')),context);
+const run=s=>vm.runInContext(s,context);
+assert.equal(run("pbt('tokenization.guy@mail.com').join('|')"),'tokenization|.|guy|@|mail|.|com');
+assert.equal(run("pbt(\"Didn't it cost $1.234,56, did it?\").join('|')"),"Didn|'|t|it|cost|$|1|.|234|,|56|,|did|it|?");
+assert.equal(run('bpeWords().flat().length'),31);
+assert.equal(run('JSON.stringify(pairCounts(bpeWords())[0])'),'{"pair":["l","o"],"n":5}');
+run('state.merges.push(pairCounts(bpeWords())[0].pair)');
+assert.equal(run('bpeWords().flat().length'),26);
+assert.equal(run('new Set(bpeWords().flat()).size'),9);
+run('state.merges.pop()');assert.equal(run('bpeWords().flat().length'),31);
+assert.equal(run("wpTokenize('playing',new Set(state.wpVocab.split(' '))).join('|')"),'play|##ing');
+assert.equal(run("wpTokenize('playful',new Set(state.wpVocab.split(' '))).join('|')"),'[UNK]');
+assert.equal(run("wpTokenize('playful',new Set([...state.wpVocab.split(' '),'##ful'])).join('|')"),'play|##ful');
+assert.equal(run("chunksOf('11831536',3,false).join('|')"),'118|315|36');
+assert.equal(run("chunksOf('11831536',3,true).join('|')"),'11|831|536');
+assert.equal(run("chunksOf('911831536',3,true).join('|')"),'911|831|536');
+assert.ok(Math.abs(run('Object.values(unigramCandidates().probs).reduce((a,b)=>a+b,0)')-1)<1e-12);
+assert.ok(run("unigramCandidates().paths.every(p=>p.parts.join('')==='banana')"));
+assert.ok(run('unigramCandidates().paths.every((p,i,a)=>i===0||a[i-1].p>=p.p)'));
+run('state.bananaWeight=0');assert.equal(run("unigramCandidates().paths[0].parts.includes('banana')"),false);
+assert.equal(run("new TextEncoder().encode('café').length"),5);
+assert.equal(run("Array.from('👩‍💻').length"),3);
+const html=fs.readFileSync(root+'index.html','utf8');
+const serialized=html.match(/const CONTENT=([^]*?);\n'use strict';/)[1];
+const content=JSON.parse(serialized);
+assert.equal(content.en.length,15);assert.equal(content.pt.length,15);
+for(const lang of ['en','pt']){
+ assert.equal(content[lang].filter(c=>c.html.includes('data:image/png;base64,')).length,3);
+ assert.ok(!content[lang][0].html.includes('<img'));
+ assert.ok(!/Figure 1:|Figura 1:/.test(content[lang][0].html));
+ assert.ok(content[lang][2].html.includes('data-redrawn-chart'));
+ assert.equal(content[lang][14].slug,'summary');
+ assert.ok(content[lang].every(c=>!c.html.includes('src="figures/')));
+ assert.equal((content[lang].map(c=>c.html).join('').match(/id="ref-\d+"/g)||[]).length,36);
+}
+const source=fs.readFileSync(root+'assets/tokenization-original.md','utf8');
+const fenced=[...source.matchAll(/``` python\n([^]*?)```/g)];
+const decode=s=>s.replaceAll('&quot;','"').replaceAll('&#39;',"'").replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
+for(const match of fenced){const text=match[1].replace(/\n$/,'');for(const lang of ['en','pt'])assert.ok(content[lang].some(c=>decode(c.html).includes(text)),`${lang} code was altered: ${match[1].slice(0,80)}`)}
+assert.equal(run('new Set(readingOrder).size'),15);
+assert.equal(run('readingOrder[readingOrder.indexOf(6)+1]'),14);
+assert.equal(run('readingOrder[readingOrder.indexOf(14)+1]'),7);
+assert.equal(run('introPieces().length'),6);
+assert.equal(run('new Set(introPieces()).size'),4);
+assert.equal(run('comparisonRows().heads.length'),3);
+run("state.summaryTab='levels'");assert.equal(run('comparisonRows().rows.length'),6);
+const chart=JSON.parse(fs.readFileSync(root+'assets/chart-counts.json','utf8'));
+assert.deepEqual(chart.rows.map(r=>Object.values(r.counts)),[[10,10,64],[44,45,270],[131,137,759]]);
+for(const r of chart.rows){for(const key of Object.keys(r.counts))assert.equal(r.counts[key],r.tokens[key].length);assert.equal(r.counts.characters,Array.from(r.text).length)}
+for(const name of ['fig1a.png','fig1b.png','graph1.png'])assert.ok(!html.includes(fs.readFileSync(root+'assets/'+name).toString('base64')),name+' must not be embedded');
+console.log('Verified: 30 page views, summary navigation, intro repeated-token mapping, recalculated chart data, 36 references per language, all original Python blocks, BPE counts/undo, WordPiece coverage, Unigram probabilities, Unicode/UTF-8 and directional grouping.');
